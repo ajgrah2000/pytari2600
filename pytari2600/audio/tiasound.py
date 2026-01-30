@@ -236,43 +236,6 @@ class StellaAudioEngine(TIA_Sound):
         # Combined two-channel volume 0-30 -> Int16
         self.mixing_table_sum = [entry(i, 0x1e) for i in range(0x1f + 1)]
 
-    def _tick(self):
-        """Process one color clock tick of the audio state machine."""
-        # Accumulate channel volumes for averaging
-        self._sum_ch0 += self.channel0.actual_volume()
-        self._sum_ch1 += self.channel1.actual_volume()
-        self._sum_count += 1
-
-        # Phase events at specific scanline positions
-        c = self._counter
-        if c == 9 or c == 81:
-            self.channel0.phase0()
-            self.channel1.phase0()
-        elif c == 37 or c == 149:
-            self.channel0.phase1()
-            self.channel1.phase1()
-            self._create_sample()
-
-        self._counter += 1
-        if self._counter >= 228:
-            self._counter = 0
-
-    def _create_sample(self):
-        """Create an audio sample by averaging accumulated volume data."""
-        if self._sum_count > 0:
-            sample0 = self._sum_ch0 // self._sum_count
-            sample1 = self._sum_ch1 // self._sum_count
-        else:
-            sample0 = 0
-            sample1 = 0
-
-        self._sum_ch0 = 0
-        self._sum_ch1 = 0
-        self._sum_count = 0
-
-        if len(self._sample_buffer) < self._max_buffer_samples:
-            self._sample_buffer.append((sample0, sample1))
-
     def get_samples(self, max_count):
         """Pull up to max_count samples from the buffer.
 
@@ -287,20 +250,113 @@ class StellaAudioEngine(TIA_Sound):
         return samples
 
     def _catch_up(self):
-        """Advance audio engine to the current system clock position."""
+        """Advance audio engine to the current system clock position.
+
+        Uses batch processing for performance: between phase events,
+        channel volume is constant, so we compute sum += volume * count
+        instead of iterating per color clock. This reduces the inner loop
+        from ~3.58M iterations/sec to ~63K iterations/sec.
+
+        Phase events within each 228-clock scanline:
+          clock  9: phase0 (feedback computation)
+          clock 37: phase1 (shift register update) + create audio sample
+          clock 81: phase0
+          clock 149: phase1 + create audio sample
+        """
         current = self.clocks.system_clock
         elapsed = current - self._last_tick_clock
         if elapsed <= 0:
             return
 
         # Cap catch-up to one frame to prevent long stalls
-        max_ticks = self.CLOCKS_PER_SCANLINE * 312
+        max_ticks = 228 * 312
         if elapsed > max_ticks:
             elapsed = max_ticks
 
-        for _ in range(elapsed):
-            self._tick()
+        # Use local variables for tight loop performance
+        ch0 = self.channel0
+        ch1 = self.channel1
+        counter = self._counter
+        sum0 = self._sum_ch0
+        sum1 = self._sum_ch1
+        sumct = self._sum_count
+        buf = self._sample_buffer
+        maxbuf = self._max_buffer_samples
+        remaining = elapsed
 
+        while remaining > 0:
+            # Current volume (constant between phase1 events)
+            v0 = (ch0.pulse_counter & 1) * ch0.audv
+            v1 = (ch1.pulse_counter & 1) * ch1.audv
+
+            # Find next event from current scanline position
+            if counter <= 9:
+                next_pos = 9
+                is_phase1 = False
+            elif counter <= 37:
+                next_pos = 37
+                is_phase1 = True
+            elif counter <= 81:
+                next_pos = 81
+                is_phase1 = False
+            elif counter <= 149:
+                next_pos = 149
+                is_phase1 = True
+            else:
+                # Past all events this scanline, advance to boundary
+                ticks = 228 - counter
+                if ticks <= remaining:
+                    sum0 += v0 * ticks
+                    sum1 += v1 * ticks
+                    sumct += ticks
+                    remaining -= ticks
+                    counter = 0
+                else:
+                    sum0 += v0 * remaining
+                    sum1 += v1 * remaining
+                    sumct += remaining
+                    counter += remaining
+                    remaining = 0
+                continue
+
+            # Clocks from counter through event position (inclusive)
+            ticks = next_pos - counter + 1
+
+            if ticks <= remaining:
+                # Batch-accumulate volume up to and including event clock
+                sum0 += v0 * ticks
+                sum1 += v1 * ticks
+                sumct += ticks
+                remaining -= ticks
+                counter = next_pos + 1
+                if counter >= 228:
+                    counter = 0
+
+                # Process the phase event
+                if is_phase1:
+                    ch0.phase1()
+                    ch1.phase1()
+                    # Create audio sample from averaged volumes
+                    if sumct > 0 and len(buf) < maxbuf:
+                        buf.append((sum0 // sumct, sum1 // sumct))
+                    sum0 = 0
+                    sum1 = 0
+                    sumct = 0
+                else:
+                    ch0.phase0()
+                    ch1.phase0()
+            else:
+                # Won't reach the event, accumulate remaining clocks
+                sum0 += v0 * remaining
+                sum1 += v1 * remaining
+                sumct += remaining
+                counter += remaining
+                remaining = 0
+
+        self._counter = counter
+        self._sum_ch0 = sum0
+        self._sum_ch1 = sum1
+        self._sum_count = sumct
         self._last_tick_clock = current
 
     # --- Register write methods (catch up audio first) ---

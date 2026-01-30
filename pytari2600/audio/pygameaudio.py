@@ -24,8 +24,8 @@ class PygameStretchTIA_Sound(tiasound.StellaAudioEngine):
         # PCM byte buffer for converted samples
         self._pcm_buffer = bytearray()
 
-        # Chunk size in samples for queuing to mixer
-        self._chunk_samples = 1024
+        # Chunk size in samples for queuing to mixer (~16ms at 31.4kHz)
+        self._chunk_samples = 512
         # Bytes per chunk: samples * 2 channels * 2 bytes/sample
         self._chunk_bytes = self._chunk_samples * 4
 
@@ -37,7 +37,7 @@ class PygameStretchTIA_Sound(tiasound.StellaAudioEngine):
             frequency=self.SAMPLE_RATE,
             size=-16,       # 16-bit signed
             channels=2,     # stereo
-            buffer=1024
+            buffer=512
         )
         pygame.mixer.init()
         pygame.mixer.set_num_channels(2)
@@ -87,8 +87,8 @@ class PygameStretchTIA_Sound(tiasound.StellaAudioEngine):
             except Exception:
                 pass
 
-        # Prevent PCM buffer from growing unbounded
-        max_pcm = self._chunk_bytes * 8
+        # Prevent PCM buffer from growing unbounded (~64ms max)
+        max_pcm = self._chunk_bytes * 4
         if len(self._pcm_buffer) > max_pcm:
             self._pcm_buffer = self._pcm_buffer[-max_pcm:]
 
