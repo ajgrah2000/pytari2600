@@ -13,8 +13,11 @@ The emulator is written based on information from the following documents:
   http://www.atarihq.com/danb/files/TIA_HW_Notes.txt
   Stella programmer's guide, by Steve Write
 
-  Atari 2600 TIA Schematics (primarily used for the audio module).
+  Atari 2600 TIA Schematics.
   http://www.atariage.com/2600/archives/schematics_tia/index.html
+
+  Stella Atari 2600 Emulator (reference for the audio module rewrite).
+  https://github.com/stella-emu/stella
 
 Module dependencies:
    pygame (1.9.1)
@@ -31,7 +34,7 @@ Run (show help):
    usage: pytari2600.py [-h] [-d] [-r REPLAY_FILE] [-s STOP_CLOCK]
                         [-c {default,pb,mnet,cbs,e,fe,super,f4,single_bank}]
                         [-g {pyglet,pygame}] [--cpu {cpu,cpu_gen}]
-                        [-a {oss_stretch,wav,oss,pygame,tia_dummy}] [-n]
+                        [-a {pygame,wav,tia_dummy}] [-n]
                         cartridge_name
 
 Keys
@@ -79,16 +82,35 @@ ROM editor keys (ROM view only):
 - Escape - Cancel edit
 - B - Cycle through ROM banks
 
+Audio
+=====
+The audio module uses a Stella-accurate TIA audio engine, ported from the
+Stella Atari 2600 emulator's AudioChannel implementation. It uses the
+two-phase shift register clocking model (phase0/phase1) with batch-optimized
+processing, producing audio samples at ~31.4 kHz (2 samples per scanline).
+
+Audio is disabled by default. Use ``-a pygame`` to enable real-time audio output:
+
+python -m pytari2600 -a pygame myrom.bin
+
+Audio drivers:
+
+- ``pygame`` - Real-time audio output through pygame.mixer (16-bit stereo PCM)
+- ``wav`` - Record audio to ``pytari.wav`` file for offline analysis
+- ``tia_dummy`` - Silent (default)
+
 Example startup
 ===============
-Examples (no audio by default, as audio is too flakey):
 
 python -m pytari2600 myrom.bin
 
-For different cartridge type: 
+With audio enabled:
+python -m pytari2600 -a pygame myrom.bin
+
+For different cartridge type:
 python -m pytari2600 -c cbs my_cbs_rom.bin
 
-Save audio to 'pytari.wav' file, no audio during play (for your listening pleasure when you've finished playing) 
+Save audio to 'pytari.wav' file:
 python -m pytari2600 -a wav my_cbs_rom.bin
 
 pypy -m pytari2600 my_cbs_rom.bin
@@ -102,19 +124,17 @@ Generally setting 'FUTURE_PIXELS' between 1-9 will be fairly stable for a partic
 
 
 TODO:
-    - Speed improvements: On my machine, python + pygame runs ~ 1/3 of real-time
-    - Audio with python. There are large delays in they way I'm handling audio,
-      larger buffers lead to larger delay, smaller buffers drain and drop out.
-    - Audio with 'pypy'.  pypy + Pygame appears to deal with sound buffers
-      differently, so audio is choppy/broken
-    - Audio general.  I'd like to switch to a callback for audio, so the buffer
-      can be filled when it's close to empty, rather pre-filling buffers to try to keep them full.
     - Cartridge auto detection (I'd like to determine the style of cartridge by
       it's contents, ie detect the bank switching mechanism and RAM)
-    - More undocumented opcoded (I've generally added op-codes as I encounter them).
+    - More undocumented opcodes (I've generally added op-codes as I encounter them).
     - Pick another name, 'pytari' appears to be used for another python atari
       emulator, so 'pytari2600' isn't particularly original.
     - Ensure that creating the setup.py package hasn't broken anything.
+
+Credits
+=======
+Debugger, audio module rewrite, and ROM editor created using
+`Anthropic Claude Code <https://claude.ai>`_ in collaboration with Chipshift.
 
 
 .. |license| image:: https://img.shields.io/badge/license-MIT-blue.svg
