@@ -9,8 +9,6 @@ from . import atari2600
 audio_options = {
     'pygame':      'from pytari2600.audio.pygameaudio import PygameStretchTIA_Sound as AudioDriver',
     'wav':         'from pytari2600.audio.testaudio import WAV_TIA_Sound as AudioDriver',
-    'oss':         'from pytari2600.audio.testaudio import OSS_TIA_Sound as AudioDriver',
-    'oss_stretch': 'from pytari2600.audio.testaudio import OSS_StretchTIA_Sound as AudioDriver',
     'tia_dummy' :  'from pytari2600.audio.tiasound import TIA_Sound as AudioDriver'
     }
 
@@ -69,10 +67,10 @@ def main():
                               choices=cpu_options.keys(), 
                               default='cpu_gen',
                               help="Select an alternate CPU emulation, primarily to allow trying different optimisations.")
-    parser.add_argument('-a', dest='audio_driver', 
-                              choices=audio_options.keys(), 
+    parser.add_argument('-a', dest='audio_driver',
+                              choices=audio_options.keys(),
                               default='tia_dummy',
-                              help="Select an alternate CPU emulation, primarily to allow trying different optimisations.")
+                              help="Select audio driver: 'pygame' for real-time audio, 'wav' to record to file, 'tia_dummy' for silent")
     parser.add_argument('-n', dest='no_delay',       action='store_true',
                               help="Wishful flag for when the emulator runs too fast.")
 

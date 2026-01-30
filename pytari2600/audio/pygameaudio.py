@@ -1,102 +1,96 @@
-from . import tiasound
-import wave
-import pygame.mixer
-import pygame.locals
+"""Pygame audio driver for TIA sound.
 
-class PygameStretchTIA_Sound(tiasound.TIA_Sound):
-    """ Capture sound (accurately), try to stretch sound to current speed.
+Uses the Stella-accurate audio engine (StellaAudioEngine) to generate
+audio samples, which are converted to 16-bit stereo PCM and played
+through pygame.mixer.
+"""
+
+import struct
+import pygame.mixer
+from . import tiasound
+
+
+class PygameStretchTIA_Sound(tiasound.StellaAudioEngine):
+    """Pygame audio output using Stella-accurate TIA engine.
+
+    Audio samples produced by the engine are converted to 16-bit signed
+    stereo PCM using Stella's non-linear mixing table, then queued for
+    playback through pygame.mixer.
     """
 
     def __init__(self, clocks):
         super(PygameStretchTIA_Sound, self).__init__(clocks)
 
-        # Flag to indicate if samples should be stretched in frequency, or more outputs generated.
-        self._maintain_pitch = True
+        # PCM byte buffer for converted samples
+        self._pcm_buffer = bytearray()
 
-        self._wav_output = [wave.open('pytari_stretch_chan0.wav', 'w'),wave.open('pytari_stretch_chan1.wav', 'w')]
-        self._wav_output[0].setparams((1, 1, self.SAMPLERATE, 0, 'NONE', 'not compressed'))
-        self._wav_output[1].setparams((1, 1, self.SAMPLERATE, 0, 'NONE', 'not compressed'))
+        # Chunk size in samples for queuing to mixer
+        self._chunk_samples = 1024
+        # Bytes per chunk: samples * 2 channels * 2 bytes/sample
+        self._chunk_bytes = self._chunk_samples * 4
 
-        self._sound_chunk_size        =   1024*4
+        self._init_mixer()
 
-        self.openSound()
-        
-        self._test_accumulated_sound  = self._sound_chunk_size * 2
-
-        # Hold 'stretch' state for each channel.
-        self._stretcher = tiasound.Stretch()
-
-        self._stretched = [[],[]]
-
-        self._last_update_time = self.clocks.system_clock
-
-    def openSound(self):
-        pygame.mixer.pre_init(self.SAMPLERATE, -self.BITS, self.CHANNELS, 1024*8)
+    def _init_mixer(self):
+        """Initialize pygame mixer for 16-bit stereo output."""
+        pygame.mixer.pre_init(
+            frequency=self.SAMPLE_RATE,
+            size=-16,       # 16-bit signed
+            channels=2,     # stereo
+            buffer=1024
+        )
         pygame.mixer.init()
         pygame.mixer.set_num_channels(2)
 
-        self.channel = pygame.mixer.Channel(0)
-        self.channel.set_volume(0.3)
-        
-        print("Freq: ", self.SAMPLERATE, "Hz")
-
-    def pre_write_generate_sound(self):
-        """ Update the 'emulated' audio wave form, based on current time.
-        """
-        audio_ticks = self.clocks.system_clock - self._last_update_time
-        self._last_update_time = self.clocks.system_clock
-
-        for channel_num in range(self.CHANNELS):
-
-            if self._maintain_pitch:
-                # Generate the 'raw' channel output
-                raw_audio = self.get_channel_data(channel_num, (self._stretcher.divisor*self.SAMPLERATE*audio_ticks/(self.CPU_CLOCK_RATE*self._stretcher.rate)))
-                self._stretched[channel_num] += raw_audio
-            else:
-                # Generate the 'raw' channel output
-                raw_audio = self.get_channel_data(channel_num, (self.SAMPLERATE*audio_ticks/self.CPU_CLOCK_RATE))
-                # Stretch/scale sound to compensate for real/emulated speed difference
-                self._stretched[channel_num] += self._stretcher.stretch(raw_audio)
-
-            # Test sound output
-            self._wav_output[channel_num].writeframes(bytearray(raw_audio))
-
-        #self.play_channel_buffers()
+        self._channel = pygame.mixer.Channel(0)
+        self._channel.set_volume(0.5)
 
     def step(self):
-        #self.pre_write_generate_sound()
-        self.play_channel_buffers()
+        """Advance audio engine and queue output to mixer."""
+        super(PygameStretchTIA_Sound, self).step()
+        self._queue_audio()
 
-    def play_channel_buffers(self):
+    def _queue_audio(self):
+        """Convert buffered samples to PCM and queue for playback."""
+        # Pull all available samples from engine
+        buf_len = len(self._sample_buffer)
+        if buf_len == 0:
+            return
 
-         if len(self._stretched[0]) > self._sound_chunk_size and len(self._stretched[1]) > self._sound_chunk_size:
-             if not self.channel.get_queue() or not self.channel.get_busy():
-                    # Queue and current sound is empty.
-                    # Increase stretch rate.
-                  if self._stretcher.rate > 11:
-                     self._stretcher.rate -= 2
+        samples = self.get_samples(buf_len)
 
-                  # Set left and right data for the channel.
-                  channel_chunk = [0] * 2 * self._sound_chunk_size
+        # Convert volume pairs to 16-bit stereo PCM
+        mix = self.mixing_table_individual
+        pcm = bytearray(len(samples) * 4)
+        offset = 0
+        for v0, v1 in samples:
+            struct.pack_into('<hh', pcm, offset, mix[v0], mix[v1])
+            offset += 4
 
-                  for channel_num in range(self.CHANNELS):
-                    sound_chunk = self._stretched[channel_num][:self._sound_chunk_size]
-                    self._stretched[channel_num] = self._stretched[channel_num][self._sound_chunk_size:]
+        self._pcm_buffer.extend(pcm)
 
-                    channel_chunk[channel_num::2] = sound_chunk
+        # Queue complete chunks to mixer
+        while len(self._pcm_buffer) >= self._chunk_bytes:
+            if self._channel.get_queue():
+                # Mixer already has a queued sound, wait
+                break
 
-                  if not self.channel.get_busy():
-                     if self._stretcher.rate > 11:
-                        self._stretcher.rate -= 4
-                  else:
-                        self._stretcher.rate += 4
+            chunk = bytes(self._pcm_buffer[:self._chunk_bytes])
+            self._pcm_buffer = self._pcm_buffer[self._chunk_bytes:]
 
-                  sound = pygame.mixer.Sound(bytearray(channel_chunk))
+            try:
+                sound = pygame.mixer.Sound(buffer=chunk)
+                if self._channel.get_busy():
+                    self._channel.queue(sound)
+                else:
+                    self._channel.play(sound)
+            except Exception:
+                pass
 
-                  if not self.channel.get_queue():
-                      self.channel.queue(sound)
-                  else:
-                      self.channel.play(sound)
+        # Prevent PCM buffer from growing unbounded
+        max_pcm = self._chunk_bytes * 8
+        if len(self._pcm_buffer) > max_pcm:
+            self._pcm_buffer = self._pcm_buffer[-max_pcm:]
 
     def handle_events(self, event):
-        print("handle", event.type, event)
+        pass
